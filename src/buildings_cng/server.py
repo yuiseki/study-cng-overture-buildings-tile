@@ -51,7 +51,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="buildings-cng",
-    version="0.1.0",
+    version="0.1.2",
     description=(
         "On-the-fly dynamic vector tile server for Overture Buildings "
         f"(release {OVERTURE_RELEASE})."

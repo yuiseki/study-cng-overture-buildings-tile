@@ -10,8 +10,10 @@ start on the 512-file `*` query).
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
+import urllib.request
 
 import duckdb
 
@@ -19,9 +21,38 @@ from buildings_cng.stac_index import STACSpatialIndex
 
 logger = logging.getLogger("buildings-cng")
 
-OVERTURE_RELEASE = "2026-04-15.0"
+STAC_ROOT = "https://stac.overturemaps.org"
 OVERTURE_THEME = "buildings"
 OVERTURE_TYPE = "building"
+
+
+def _resolve_latest_release() -> str:
+    """Fetch the STAC root catalog and return the newest release tag."""
+    with urllib.request.urlopen(f"{STAC_ROOT}/", timeout=15) as resp:
+        catalog = json.loads(resp.read())
+    children = [
+        lnk["href"]
+        for lnk in catalog.get("links", [])
+        if lnk.get("rel") == "child"
+    ]
+    releases = []
+    for href in children:
+        parts = href.strip("./").split("/")
+        if parts:
+            releases.append(parts[0])
+    releases.sort(reverse=True)
+    if not releases:
+        raise RuntimeError("No child releases found in STAC root catalog")
+    latest = releases[0]
+    logger.info("Overture release resolved: %s (from %d available)", latest, len(releases))
+    return latest
+
+
+try:
+    OVERTURE_RELEASE = _resolve_latest_release()
+except Exception:
+    OVERTURE_RELEASE = "2026-06-17.0"
+    logger.exception("Failed to resolve latest Overture release, using fallback %s", OVERTURE_RELEASE)
 
 _conn: duckdb.DuckDBPyConnection | None = None
 _conn_lock = threading.Lock()
