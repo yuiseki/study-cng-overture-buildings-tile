@@ -12,8 +12,11 @@ from __future__ import annotations
 
 import json
 import logging
+import os
+import re
 import threading
 import urllib.request
+from urllib.parse import urlparse
 
 import duckdb
 
@@ -25,34 +28,73 @@ STAC_ROOT = "https://stac.overturemaps.org"
 OVERTURE_THEME = "buildings"
 OVERTURE_TYPE = "building"
 
+_RELEASE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}\.\d+$")
+
+_release: str | None = None
+_release_lock = threading.Lock()
+
+
+def _release_from_href(href: str) -> str | None:
+    """Pull the release id out of a STAC root catalog child href.
+
+    The catalog publishes absolute hrefs
+    (`https://stac.overturemaps.org/2026-08-19.0/catalog.json`), and used to
+    publish relative ones (`./2026-08-19.0/catalog.json`). Take the last path
+    segment that looks like a release id so either form works -- the previous
+    `href.strip("./").split("/")[0]` returned `https:` once Overture switched
+    to absolute hrefs, which then 404'd every collection fetch.
+    """
+    for part in reversed([p for p in urlparse(href).path.split("/") if p and p != "."]):
+        if _RELEASE_RE.match(part):
+            return part
+    return None
+
 
 def _resolve_latest_release() -> str:
-    """Fetch the STAC root catalog and return the newest release tag."""
+    """Fetch the STAC root catalog and return the latest release tag."""
     with urllib.request.urlopen(f"{STAC_ROOT}/", timeout=15) as resp:
         catalog = json.loads(resp.read())
     children = [
-        lnk["href"]
-        for lnk in catalog.get("links", [])
-        if lnk.get("rel") == "child"
+        lnk for lnk in catalog.get("links", []) if lnk.get("rel") == "child"
     ]
-    releases = []
-    for href in children:
-        parts = href.strip("./").split("/")
-        if parts:
-            releases.append(parts[0])
-    releases.sort(reverse=True)
+    # Overture flags one child as the latest release; trust that before
+    # falling back to sorting the ids (they are zero-padded dates, so a
+    # lexicographic sort is chronological).
+    for link in children:
+        if link.get("latest"):
+            release = _release_from_href(link.get("href", ""))
+            if release:
+                logger.info("Overture release resolved: %s (flagged latest)", release)
+                return release
+    releases = sorted(
+        r for r in (_release_from_href(l.get("href", "")) for l in children) if r
+    )
     if not releases:
         raise RuntimeError("No child releases found in STAC root catalog")
-    latest = releases[0]
-    logger.info("Overture release resolved: %s (from %d available)", latest, len(releases))
-    return latest
+    logger.info(
+        "Overture release resolved: %s (newest of %d, no latest flag)",
+        releases[-1], len(releases),
+    )
+    return releases[-1]
 
 
-try:
-    OVERTURE_RELEASE = _resolve_latest_release()
-except Exception:
-    OVERTURE_RELEASE = "2026-06-17.0"
-    logger.exception("Failed to resolve latest Overture release, using fallback %s", OVERTURE_RELEASE)
+def get_overture_release() -> str:
+    """Release id for every STAC/S3 path, resolved once per process.
+
+    Deliberately lazy with no hardcoded fallback: Overture deletes old
+    releases from the catalog after a few months, so a baked-in default is
+    guaranteed to rot into 404s (the previous fallback 2026-06-17.0 is
+    already gone). Failing loudly here beats serving 404s from a dead
+    release. Set OVERTURE_RELEASE to pin one explicitly.
+    """
+    global _release
+    if _release is not None:
+        return _release
+    with _release_lock:
+        if _release is None:
+            pinned = os.environ.get("OVERTURE_RELEASE")
+            _release = pinned if pinned else _resolve_latest_release()
+        return _release
 
 _conn: duckdb.DuckDBPyConnection | None = None
 _conn_lock = threading.Lock()
@@ -91,7 +133,7 @@ def get_stac_index() -> STACSpatialIndex:
     with _stac_lock:
         if _stac_index is None:
             _stac_index = STACSpatialIndex(
-                release=OVERTURE_RELEASE,
+                release=get_overture_release(),
                 theme=OVERTURE_THEME,
                 type_=OVERTURE_TYPE,
             )

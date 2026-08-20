@@ -21,8 +21,8 @@ from fastapi import Path as PathParam
 from fastapi.middleware.cors import CORSMiddleware
 
 from buildings_cng.duckdb_query import (
-    OVERTURE_RELEASE,
     get_connection,
+    get_overture_release,
     get_stac_index,
     query_buildings_in_bbox,
 )
@@ -51,10 +51,10 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="buildings-cng",
-    version="0.1.2",
+    version="0.1.3",
     description=(
         "On-the-fly dynamic vector tile server for Overture Buildings "
-        f"(release {OVERTURE_RELEASE})."
+        "(release resolved from the STAC catalog at startup; see /health)."
     ),
     lifespan=lifespan,
 )
@@ -70,7 +70,7 @@ app.add_middleware(
 def health():
     return {
         "ok": True,
-        "release": OVERTURE_RELEASE,
+        "release": get_overture_release(),
         "stac": get_stac_index().stats(),
     }
 
